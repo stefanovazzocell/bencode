@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"io"
-	"strconv"
 )
 
 const (
@@ -33,34 +32,34 @@ func (rp *readerParser) buffered() int {
 	return rp.e - rp.s
 }
 
-// Fills the buffer
+// Fills the buffer with at least one new byte from the underlying reader.
 func (rp *readerParser) fill() error {
 	b := rp.buffered()
 	if b == bufferSize {
 		return nil // Already full
 	}
-	// Swift current buffer
+	// Shift unread bytes to the start of the buffer
 	if b > 0 {
 		copy(rp.buffer[:], rp.buffer[rp.s:rp.e])
-		rp.e -= rp.s
-		rp.s = 0
+		rp.e = b
 	} else {
 		rp.e = 0
 	}
 	rp.s = 0
-	// Copy new data
-	for i := 0; i < maxEmptyReads; i++ {
+	// Read new data
+	for emptyReads := 0; emptyReads < maxEmptyReads; {
 		n, err := rp.reader.Read(rp.buffer[rp.e:])
+		if n < 0 {
+			panic(ErrNegativeRead)
+		}
 		rp.e += n
-		if err == io.EOF && rp.e > 0 || rp.e == bufferSize {
+		if n > 0 {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if n < 0 {
-			panic(ErrNegativeRead)
-		}
+		emptyReads++
 	}
 	return io.ErrNoProgress
 }
@@ -90,75 +89,98 @@ func (rp *readerParser) undoReadByte() {
 
 // Reads a number until an end byte
 func (rp *readerParser) readIntTo(separator byte) (int, error) {
-	// Try to buffer value
-	if rp.buffered() < minBufferSize {
+	for {
+		if index := bytes.IndexByte(rp.buffer[rp.s:rp.e], separator); index != -1 {
+			n, err := parseCanonicalInt(string(rp.buffer[rp.s : rp.s+index]))
+			if err != nil {
+				return 0, err
+			}
+			rp.s += index + 1
+			return n, nil
+		}
+		if rp.buffered() >= minBufferSize {
+			return 0, ErrInvalidInt
+		}
 		if err := rp.fill(); err != nil {
+			if err == io.EOF {
+				return 0, io.ErrUnexpectedEOF
+			}
 			return 0, err
-		} // else we have at least 1 item in the buffer
+		}
 	}
-	// Lookup the integer in the buffer
-	index := bytes.IndexByte(rp.buffer[rp.s:rp.e], separator)
-	if index == -1 {
-		return 0, io.ErrUnexpectedEOF
-	}
-	n, err := strconv.Atoi(string(rp.buffer[rp.s : rp.s+index]))
-	rp.s += index + 1
-	return n, err
 }
 
 // Returns a string of a given length
 func (rp *readerParser) readString(length int) (string, error) {
+	if length < 0 {
+		return "", ErrInvalidStringLen
+	}
 	// Check if length is reasonable
 	if length > MaxStringLength {
 		return "", ErrLargeStringLen
 	}
 	// Try to get from buffer
 	lb := rp.buffered()
-	if rp.buffered() >= length {
-		lb = length
-		rp.s += lb
-		return string(rp.buffer[rp.s-lb : rp.s]), nil
+	if lb >= length {
+		s := string(rp.buffer[rp.s : rp.s+length])
+		rp.s += length
+		return s, nil
 	}
-	// Build from scratch
-	i := 0
-	strBuf := make([]byte, length)
+	// Read incrementally in chunks to avoid eager allocation on truncated inputs
+	initCap := length
+	if initCap > bufferSize {
+		initCap = bufferSize
+	}
+	out := make([]byte, 0, initCap)
 	// Fetch beginning from buffer
 	if lb > 0 {
-		copy(strBuf, rp.buffer[rp.s:rp.e])
-		rp.s += lb
-		i += lb
+		out = append(out, rp.buffer[rp.s:rp.e]...)
 	}
-	// Fetch rest dynamically
-	countEmpty := 0
-	for countEmpty <= maxEmptyReads {
-		n, err := rp.reader.Read(strBuf[i:])
-		i += n
-		if i == length && (err == nil || err != io.EOF) {
-			return string(strBuf), nil
+	rp.s = 0
+	rp.e = 0
+	// Fetch rest dynamically using rp.buffer as scratch space
+	emptyReads := 0
+	for len(out) < length {
+		toRead := length - len(out)
+		if toRead > bufferSize {
+			toRead = bufferSize
 		}
-		if err != nil {
-			return "", err
-		}
+		n, err := rp.reader.Read(rp.buffer[:toRead])
 		if n < 0 {
 			panic(ErrNegativeRead)
 		}
+		if n > 0 {
+			out = append(out, rp.buffer[:n]...)
+			emptyReads = 0
+		}
+		if len(out) == length && (err == nil || err == io.EOF) {
+			return string(out), nil
+		}
+		if err != nil {
+			if err == io.EOF {
+				return "", io.ErrUnexpectedEOF
+			}
+			return "", err
+		}
 		if n == 0 {
-			countEmpty += 1
-		} else {
-			countEmpty = 0
+			emptyReads++
+			if emptyReads >= maxEmptyReads {
+				return "", io.ErrNoProgress
+			}
 		}
 	}
-	return "", io.ErrNoProgress
+	return string(out), nil
 }
 
-// Returns a bencode decoder from a given string
+// Returns a bencode decoder from a given reader
 func NewParserFromReader(reader io.Reader) *decoder {
 	return &decoder{
-		&readerParser{
+		bencodeReader: &readerParser{
 			buffer: [bufferSize]byte{},
 			reader: reader,
 			s:      0,
 			e:      0,
 		},
+		maxDepth: DefaultMaxDepth,
 	}
 }

@@ -97,10 +97,9 @@ var (
 		"li11ele11:Hello Worlde": {11, []interface{}{}, "Hello World"},
 	}
 	mapTestCases = map[string]map[string]interface{}{
-		"de":          {},
-		"d5:hellodee": {"hello": map[string]interface{}{}},
-		// "d5:hello5:world2:hii5ee": {"hello": "world", "hi": 5},
-		// complexMapTranslated:      complexMap,
+		"de":                      {},
+		"d5:hellodee":             {"hello": map[string]interface{}{}},
+		"d5:hello5:world2:hii5ee": {"hello": "world", "hi": 5},
 	}
 	complexMapTestCases = map[string]map[string]interface{}{
 		"de":                       {},

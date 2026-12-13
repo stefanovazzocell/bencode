@@ -2,7 +2,6 @@ package bencode
 
 import (
 	"io"
-	"strconv"
 	"strings"
 )
 
@@ -41,25 +40,34 @@ func (sp *stringParser) readIntTo(separator byte) (int, error) {
 	if index == -1 {
 		return 0, io.ErrUnexpectedEOF
 	}
+	n, err := parseCanonicalInt(sp.bencode[i : i+index])
+	if err != nil {
+		return 0, err
+	}
 	sp.i += index + 1
-	return strconv.Atoi(sp.bencode[i : i+index])
+	return n, nil
 }
 
 // Returns a string of a given length
 func (sp *stringParser) readString(length int) (string, error) {
-	sp.i += length
-	if sp.i > len(sp.bencode) {
+	if length < 0 {
+		return "", ErrInvalidStringLen
+	}
+	if length > len(sp.bencode)-sp.i {
 		return "", io.ErrUnexpectedEOF
 	}
-	return sp.bencode[sp.i-length : sp.i], nil
+	s := sp.bencode[sp.i : sp.i+length]
+	sp.i += length
+	return s, nil
 }
 
 // Returns a bencode decoder from a given string
 func NewParserFromString(bencode string) *decoder {
 	return &decoder{
-		&stringParser{
+		bencodeReader: &stringParser{
 			bencode: bencode,
 			i:       0,
 		},
+		maxDepth: DefaultMaxDepth,
 	}
 }
